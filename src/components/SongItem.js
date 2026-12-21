@@ -36,6 +36,7 @@ function SongItem({
   onToggleSongInPlaylist,
   onCreatePlaylist,
   onEdit,
+  onShare,
   onDelete,
 }) {
   const [menuVisible, setMenuVisible] = useState(false);
@@ -445,6 +446,18 @@ function SongItem({
                     setTimeout(() => onEdit(song, 'details'), 280);
                   },
                 },
+                ...(onShare
+                  ? [
+                      {
+                        label: 'Bagikan Lagu',
+                        icon: 'share-outline',
+                        onPress: () => {
+                          setMenuVisible(false);
+                          setTimeout(() => onShare(song), 280);
+                        },
+                      },
+                    ]
+                  : []),
               ].map((item, idx, arr) => (
                 <TouchableOpacity
                   key={item.label}
@@ -852,6 +865,7 @@ export default memo(SongItem, (prev, next) => {
   if (prev.isFavorite !== next.isFavorite) return false;
   if (prev.isCurrentSong !== next.isCurrentSong) return false;
   if (next.isCurrentSong && prev.isPlaying !== next.isPlaying) return false;
+  if (Boolean(prev.onRemoveFromPlaylist) !== Boolean(next.onRemoveFromPlaylist)) return false;
   if (prev.playlists !== next.playlists) return false;
   return true;
 });

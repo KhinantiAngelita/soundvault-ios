@@ -8,7 +8,6 @@ import {
   TouchableOpacity,
   TextInput,
   ActivityIndicator,
-  Alert,
   StatusBar,
   Platform,
   Modal,
@@ -43,10 +42,13 @@ import {
   getLastPlayedPosition,
   incrementSongPlayCount,
   syncSongsFromLocalFolder,
+  exportLibraryBackup,
+  importLibraryBackup,
 } from './src/services/storageService';
 import * as Font from 'expo-font';
+import * as Sharing from 'expo-sharing';
 import { audioPlayer } from './src/services/audioService';
-import { THEMES, CENURA_FONT } from './src/utils/theme';
+import { THEMES, CENURA_FONT, GENRE_LIST } from './src/utils/theme';
 import { hapticLight, hapticMedium, hapticSelection, hapticSuccess } from './src/utils/haptics';
 import AntigravityLogo from './src/components/AntigravityLogo';
 import SongItem from './src/components/SongItem';
@@ -93,6 +95,9 @@ export default function App() {
   const [selectedSongIds, setSelectedSongIds] = useState([]);
   const [isBatchPlaylistModalVisible, setIsBatchPlaylistModalVisible] = useState(false);
   const [batchNewPlaylistName, setBatchNewPlaylistName] = useState('');
+  const [isBatchEditModalVisible, setIsBatchEditModalVisible] = useState(false);
+  const [batchEditArtist, setBatchEditArtist] = useState('');
+  const [batchEditGenre, setBatchEditGenre] = useState('');
   const [isFavoritePickerVisible, setIsFavoritePickerVisible] = useState(false);
   const [playlistCreateSignal, setPlaylistCreateSignal] = useState(0);
   const [isAddMenuVisible, setIsAddMenuVisible] = useState(false);
@@ -273,14 +278,17 @@ export default function App() {
     hapticSelection();
     setIsSettingsVisible(false);
     try {
-      const res = await syncSongsFromLocalFolder();
+      const res = await syncSongsFromLocalFolder(true);
       setSongs(res.songs);
-      if (res.count > 0) {
+      if (res.count > 0 || res.renamedCount > 0) {
         hapticSuccess();
+        const parts = [];
+        if (res.count > 0) parts.push(`${res.count} lagu baru ditambahkan`);
+        if (res.renamedCount > 0) parts.push(`${res.renamedCount} nama file dirapikan`);
         setTimeout(() => {
           showDialog({
             title: 'Sinkronisasi Berhasil',
-            message: `${res.count} lagu baru dari folder On My iPhone berhasil ditambahkan.`,
+            message: `${parts.join(' dan ')} di folder On My iPhone ➔ SoundVault.`,
             type: 'success',
           });
         }, 280);
@@ -288,7 +296,7 @@ export default function App() {
         setTimeout(() => {
           showDialog({
             title: 'Sudah Terbaru',
-            message: 'Tidak ada file lagu baru yang ditemukan di folder SoundVault.',
+            message: 'Semua lagu dan nama file di folder SoundVault sudah rapi & sinkron.',
             type: 'info',
           });
         }, 280);
@@ -302,6 +310,106 @@ export default function App() {
         });
       }, 280);
     }
+  };
+
+  const handleShareSong = async (song) => {
+    if (!song || !song.uri) return;
+    if (Platform.OS === 'web') {
+      showDialog({
+        title: 'Khusus iPhone',
+        message: 'Fitur Bagikan Lagu ke AirDrop / WhatsApp tersedia di aplikasi iPhone.',
+        type: 'info',
+      });
+      return;
+    }
+    try {
+      const available = await Sharing.isAvailableAsync();
+      if (!available) {
+        showDialog({
+          title: 'Tidak Didukung',
+          message: 'Fitur berbagi tidak tersedia di perangkat ini.',
+          type: 'info',
+        });
+        return;
+      }
+      hapticLight();
+      await Sharing.shareAsync(song.uri, {
+        mimeType: song.mimeType || 'audio/mpeg',
+        dialogTitle: song.title || 'Bagikan Lagu',
+      });
+    } catch (e) {
+      showDialog({
+        title: 'Gagal Membagikan',
+        message: e.message || 'Tidak dapat membagikan file lagu ini.',
+        type: 'danger',
+      });
+    }
+  };
+
+  const handleExportBackup = async () => {
+    hapticSelection();
+    setIsSettingsVisible(false);
+    try {
+      const res = await exportLibraryBackup();
+      hapticSuccess();
+      if (Platform.OS !== 'web' && res.uri) {
+        const canShare = await Sharing.isAvailableAsync();
+        if (canShare) {
+          setTimeout(async () => {
+            try {
+              await Sharing.shareAsync(res.uri, {
+                mimeType: 'application/json',
+                dialogTitle: 'Simpan Backup SoundVault',
+              });
+            } catch (e) {
+              // Abaikan jika user menutup share sheet
+            }
+          }, 300);
+          return;
+        }
+      }
+      setTimeout(() => {
+        showDialog({
+          title: 'Backup Tersimpan',
+          message: `Cadangan ${res.songCount} info lagu & ${res.playlistCount} playlist tersimpan di On My iPhone ➔ SoundVault ➔ SoundVault_Backup.json.`,
+          type: 'success',
+        });
+      }, 280);
+    } catch (e) {
+      setTimeout(() => {
+        showDialog({
+          title: 'Gagal Mencadangkan',
+          message: e.message || 'Tidak dapat membuat file backup.',
+          type: 'danger',
+        });
+      }, 280);
+    }
+  };
+
+  const handleImportBackup = async () => {
+    hapticSelection();
+    setIsSettingsVisible(false);
+    setTimeout(async () => {
+      try {
+        const res = await importLibraryBackup();
+        if (res.canceled) return;
+        hapticSuccess();
+        setSongs(res.songs);
+        setFavorites(res.favorites);
+        setPlaylists(res.playlists);
+        showDialog({
+          title: 'Backup Dipulihkan',
+          message: `${res.restoredMetaCount} info lagu & ${res.playlistCount} playlist berhasil dipulihkan.`,
+          type: 'success',
+        });
+      } catch (e) {
+        showDialog({
+          title: 'Gagal Memulihkan',
+          message: e.message || 'File backup tidak valid atau rusak.',
+          type: 'danger',
+        });
+      }
+    }, 300);
   };
 
   const handlePullToRefresh = async () => {
@@ -361,10 +469,10 @@ export default function App() {
 
   const handleToggleFavorite = async (songId) => {
     hapticLight();
-    const wasFav = favorites.includes(songId);
     const updated = await toggleFavoriteSong(songId);
     setFavorites(updated);
-    showToast(wasFav ? 'Dihapus dari Favorit' : 'Ditambahkan ke Favorit');
+    const isNowFav = updated.includes(songId);
+    showToast(isNowFav ? 'Ditambahkan ke Favorit' : 'Dihapus dari Favorit');
   };
 
   const handleCreatePlaylist = async (name, initialSongId = null) => {
@@ -379,6 +487,15 @@ export default function App() {
   const handleToggleSongInPlaylist = async (playlistId, songId) => {
     const updated = await toggleSongInPlaylist(playlistId, songId);
     setPlaylists(updated);
+    const targetPl = updated.find((p) => p.id === playlistId);
+    if (targetPl) {
+      const included = (targetPl.songIds || []).includes(songId);
+      showToast(
+        included
+          ? `Ditambahkan ke "${targetPl.name}"`
+          : `Dikeluarkan dari "${targetPl.name}"`
+      );
+    }
   };
 
   const handleDeletePlaylist = async (playlistId) => {
@@ -462,15 +579,55 @@ export default function App() {
     const clean = batchNewPlaylistName.trim();
     if (!clean || selectedSongIds.length === 0) return;
     hapticSuccess();
+    const count = selectedSongIds.length;
     await handleCreatePlaylistWithSongs(clean, selectedSongIds, null);
     setBatchNewPlaylistName('');
     setIsBatchPlaylistModalVisible(false);
     handleExitSelectionMode();
+    showToast(`${count} lagu ditambahkan ke "${clean}"`);
+  };
+
+  const handleBatchSaveArtistGenre = async () => {
+    const cleanArtist = batchEditArtist.trim();
+    const cleanGenre = batchEditGenre.trim();
+    if ((!cleanArtist && !cleanGenre) || selectedSongIds.length === 0) {
+      setIsBatchEditModalVisible(false);
+      return;
+    }
+    const idsToUpdate = [...selectedSongIds];
+    const updates = {};
+    if (cleanArtist) updates.artist = cleanArtist;
+    if (cleanGenre) updates.genre = cleanGenre;
+
+    setIsBatchEditModalVisible(false);
+    hapticSuccess();
+    try {
+      let latestSongs = songs;
+      for (const id of idsToUpdate) {
+        latestSongs = await updateSongMetadata(id, updates);
+        const refreshed = latestSongs.find((s) => s.id === id);
+        if (refreshed) {
+          audioPlayer.updateSongInMemory(id, refreshed);
+        }
+      }
+      setSongs(latestSongs);
+      setBatchEditArtist('');
+      setBatchEditGenre('');
+      handleExitSelectionMode();
+      showToast(`${idsToUpdate.length} lagu berhasil diperbarui`);
+    } catch (e) {
+      showDialog({
+        title: 'Gagal Memperbarui',
+        message: 'Terjadi kesalahan saat menyimpan perubahan massal.',
+        type: 'danger',
+      });
+    }
   };
 
   const handleBatchDeleteSongs = async () => {
     if (selectedSongIds.length === 0) return;
-    const count = selectedSongIds.length;
+    const idsToDelete = [...selectedSongIds];
+    const count = idsToDelete.length;
     showDialog({
       title: `Hapus ${count} Lagu?`,
       message: 'Lagu yang dipilih akan dihapus permanen dari penyimpanan SoundVault.',
@@ -478,7 +635,7 @@ export default function App() {
       confirmText: 'Hapus',
       cancelText: 'Batal',
       onConfirm: async () => {
-        for (const id of selectedSongIds) {
+        for (const id of idsToDelete) {
           await handleDeleteSong(id);
         }
         handleExitSelectionMode();
@@ -491,10 +648,11 @@ export default function App() {
     try {
       const updated = await deleteSong(songId);
       setSongs(updated);
+      setFavorites((prev) => prev.filter((id) => id !== songId));
       const updatedPlaylists = await getPlaylists();
       setPlaylists(updatedPlaylists);
 
-      if (playerStatus.currentSong?.id === songId) {
+      if (audioPlayer.currentSong?.id === songId) {
         audioPlayer.removeSongFromQueue(songId);
         if (updated.length > 0 && audioPlayer.queue.length > 0) {
           await audioPlayer.nextSong();
@@ -518,8 +676,9 @@ export default function App() {
     try {
       const updated = await updateSongMetadata(songId, updates);
       setSongs(updated);
-      audioPlayer.updateSongInMemory(songId, updates);
-      showToast('Perubahan lagu disimpan');
+      const refreshedSong = updated.find((s) => s.id === songId);
+      audioPlayer.updateSongInMemory(songId, refreshedSong || updates);
+      showToast('Info & nama file lagu disimpan');
     } catch (err) {
       showDialog({
         title: 'Gagal Menyimpan',
@@ -599,6 +758,11 @@ export default function App() {
       if (sortOrder === 'most_played') {
         const diff = (Number(b.playCount) || 0) - (Number(a.playCount) || 0);
         if (diff !== 0) return diff;
+      }
+      if (sortOrder === 'recently_played') {
+        const lpA = a.lastPlayedAt ? new Date(a.lastPlayedAt).getTime() : 0;
+        const lpB = b.lastPlayedAt ? new Date(b.lastPlayedAt).getTime() : 0;
+        if (lpB !== lpA) return lpB - lpA;
       }
       const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
       const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
@@ -750,6 +914,7 @@ export default function App() {
               onToggleSongInPlaylist={handleToggleSongInPlaylist}
               onCreatePlaylist={handleCreatePlaylist}
               onEditSong={(song, tabKey) => handleOpenEditor(song, tabKey)}
+              onShareSong={handleShareSong}
               onDeleteSong={handleDeleteSong}
             />
           )}
@@ -792,11 +957,14 @@ export default function App() {
                     />
                     <TextInput
                       style={[styles.searchInput, { color: theme.text }]}
-                      placeholder="Cari lagu, artist, atau genre..."
+                      placeholder={
+                        songs.length > 0
+                          ? `Cari dari ${songs.length} lagu...`
+                          : 'Cari lagu, artist, atau genre...'
+                      }
                       placeholderTextColor={theme.textMuted}
                       value={searchQuery}
                       onChangeText={setSearchQuery}
-                      clearButtonMode="while-editing"
                     />
                     {searchQuery.length > 0 && (
                       <TouchableOpacity onPress={() => setSearchQuery('')}>
@@ -1117,6 +1285,7 @@ export default function App() {
                   onToggleSongInPlaylist={handleToggleSongInPlaylist}
                   onCreatePlaylist={handleCreatePlaylist}
                   onEdit={handleOpenEditor}
+                  onShare={handleShareSong}
                   onDelete={handleDeleteSong}
                 />
               )}
@@ -1188,6 +1357,31 @@ export default function App() {
                 >
                   Favorit
                 </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.batchDeleteBtn,
+                  {
+                    backgroundColor:
+                      selectedSongIds.length > 0
+                        ? theme.accentSoft
+                        : theme.surfaceElevated,
+                  },
+                ]}
+                disabled={selectedSongIds.length === 0}
+                onPress={() => {
+                  hapticSelection();
+                  setBatchEditArtist('');
+                  setBatchEditGenre('');
+                  setIsBatchEditModalVisible(true);
+                }}
+              >
+                <Ionicons
+                  name="create-outline"
+                  size={17}
+                  color={selectedSongIds.length > 0 ? theme.accent : theme.textMuted}
+                />
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -1339,6 +1533,104 @@ export default function App() {
                       ))}
                     </ScrollView>
                   )}
+                </TouchableOpacity>
+              </TouchableOpacity>
+            </Modal>
+          )}
+
+          {/* Modal Batch Edit Artist & Genre (Multi-Select) */}
+          {isBatchEditModalVisible && (
+            <Modal
+              visible={isBatchEditModalVisible}
+              transparent
+              animationType="fade"
+              onRequestClose={() => setIsBatchEditModalVisible(false)}
+            >
+              <TouchableOpacity
+                style={[styles.batchModalOverlay, { backgroundColor: theme.overlay }]}
+                activeOpacity={1}
+                onPress={() => setIsBatchEditModalVisible(false)}
+              >
+                <TouchableOpacity
+                  activeOpacity={1}
+                  style={[
+                    styles.batchModalCard,
+                    {
+                      backgroundColor: theme.surface,
+                      borderColor: theme.border,
+                    },
+                  ]}
+                >
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                    <TouchableOpacity onPress={() => setIsBatchEditModalVisible(false)}>
+                      <Text style={{ fontFamily: CENURA_FONT, fontSize: 14, color: theme.textSecondary }}>
+                        Batal
+                      </Text>
+                    </TouchableOpacity>
+                    <Text style={[styles.batchModalTitle, { color: theme.text, marginBottom: 0 }]}>
+                      Edit {selectedSongIds.length} Lagu
+                    </Text>
+                    <TouchableOpacity onPress={handleBatchSaveArtistGenre}>
+                      <Text style={{ fontFamily: CENURA_FONT, fontSize: 14, fontWeight: '600', color: theme.accent }}>
+                        Simpan
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  <Text style={{ fontFamily: CENURA_FONT, fontSize: 11.5, fontWeight: '600', color: theme.textSecondary, marginBottom: 6 }}>
+                    ARTIST (OPSIONAL)
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.batchNewPlInput,
+                      {
+                        backgroundColor: theme.surfaceElevated,
+                        color: theme.text,
+                        borderColor: theme.border,
+                        marginBottom: 14,
+                        flex: 0,
+                      },
+                    ]}
+                    placeholder="Biarkan kosong jika tidak diubah"
+                    placeholderTextColor={theme.textMuted}
+                    value={batchEditArtist}
+                    onChangeText={setBatchEditArtist}
+                  />
+
+                  <Text style={{ fontFamily: CENURA_FONT, fontSize: 11.5, fontWeight: '600', color: theme.textSecondary, marginBottom: 8 }}>
+                    GENRE (OPSIONAL)
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
+                    {GENRE_LIST.map((g) => {
+                      const active = batchEditGenre === g;
+                      return (
+                        <TouchableOpacity
+                          key={g}
+                          style={{
+                            paddingHorizontal: 11,
+                            paddingVertical: 6,
+                            borderRadius: 12,
+                            backgroundColor: active ? theme.accentStrong : theme.surfaceElevated,
+                          }}
+                          onPress={() => {
+                            hapticSelection();
+                            setBatchEditGenre(active ? '' : g);
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontFamily: CENURA_FONT,
+                              fontSize: 12,
+                              fontWeight: '600',
+                              color: active ? '#FFFFFF' : theme.textSecondary,
+                            }}
+                          >
+                            {g}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
                 </TouchableOpacity>
               </TouchableOpacity>
             </Modal>
@@ -1521,6 +1813,8 @@ export default function App() {
               totalSongs={songs.length}
               totalBytes={totalStorageBytes}
               onSyncFolder={handleSyncLocalFolder}
+              onExportBackup={handleExportBackup}
+              onImportBackup={handleImportBackup}
             />
           )}
         </View>

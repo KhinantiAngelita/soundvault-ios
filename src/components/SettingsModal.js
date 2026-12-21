@@ -36,6 +36,11 @@ export const SORT_OPTIONS = [
     label: 'Paling Sering Diputar',
     icon: 'flame-outline',
   },
+  {
+    key: 'recently_played',
+    label: 'Terakhir Diputar',
+    icon: 'play-circle-outline',
+  },
 ];
 
 export default function SettingsModal({
@@ -49,6 +54,8 @@ export default function SettingsModal({
   totalSongs = 0,
   totalBytes = 0,
   onSyncFolder,
+  onExportBackup,
+  onImportBackup,
 }) {
   return (
     <Modal
@@ -252,9 +259,69 @@ export default function SettingsModal({
                     color={theme.accent}
                   />
                 </View>
-                <View style={styles.rowContentWrap}>
+                <View
+                  style={[
+                    styles.rowContentWrap,
+                    (onExportBackup || onImportBackup) && {
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: theme.border,
+                    },
+                  ]}
+                >
                   <Text style={[styles.groupRowTitle, { color: theme.accent, fontWeight: '500' }]}>
                     Sinkronkan Folder On My iPhone
+                  </Text>
+                  <Ionicons name="chevron-forward" size={16} color={theme.textMuted} />
+                </View>
+              </TouchableOpacity>
+            )}
+
+            {onExportBackup && (
+              <TouchableOpacity
+                style={styles.groupRow}
+                onPress={onExportBackup}
+                activeOpacity={0.7}
+              >
+                <View style={styles.leadingIconWrap}>
+                  <Ionicons
+                    name="cloud-upload-outline"
+                    size={18}
+                    color={theme.textSecondary}
+                  />
+                </View>
+                <View
+                  style={[
+                    styles.rowContentWrap,
+                    onImportBackup && {
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: theme.border,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.groupRowTitle, { color: theme.text }]}>
+                    Cadangkan Playlist & Info
+                  </Text>
+                  <Ionicons name="chevron-forward" size={16} color={theme.textMuted} />
+                </View>
+              </TouchableOpacity>
+            )}
+
+            {onImportBackup && (
+              <TouchableOpacity
+                style={styles.groupRow}
+                onPress={onImportBackup}
+                activeOpacity={0.7}
+              >
+                <View style={styles.leadingIconWrap}>
+                  <Ionicons
+                    name="cloud-download-outline"
+                    size={18}
+                    color={theme.textSecondary}
+                  />
+                </View>
+                <View style={styles.rowContentWrap}>
+                  <Text style={[styles.groupRowTitle, { color: theme.text }]}>
+                    Pulihkan dari Backup
                   </Text>
                   <Ionicons name="chevron-forward" size={16} color={theme.textMuted} />
                 </View>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -8,6 +8,8 @@ import {
   Dimensions,
   Image,
   ScrollView,
+  Animated,
+  Easing,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Slider from '@react-native-community/slider';
@@ -69,6 +71,40 @@ export default function PlayerModal({
     position: position || 0,
     duration: duration || 0,
     sleepTimerRemainingSec: sleepTimerRemainingSec || 0,
+  });
+
+  // Animasi piringan vinyl berputar halus saat lagu tanpa cover diputar
+  const spinAnim = useRef(new Animated.Value(0)).current;
+  const spinLoopRef = useRef(null);
+
+  useEffect(() => {
+    const shouldSpin = visible && isPlaying && !currentSong?.coverUri;
+    if (shouldSpin) {
+      spinAnim.setValue(0);
+      spinLoopRef.current = Animated.loop(
+        Animated.timing(spinAnim, {
+          toValue: 1,
+          duration: 14000,
+          easing: Easing.linear,
+          useNativeDriver: true,
+        })
+      );
+      spinLoopRef.current.start();
+    } else if (spinLoopRef.current) {
+      spinLoopRef.current.stop();
+      spinLoopRef.current = null;
+    }
+    return () => {
+      if (spinLoopRef.current) {
+        spinLoopRef.current.stop();
+        spinLoopRef.current = null;
+      }
+    };
+  }, [visible, isPlaying, currentSong?.coverUri]);
+
+  const vinylRotate = spinAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0deg', '360deg'],
   });
 
   useEffect(() => {
@@ -212,12 +248,13 @@ export default function PlayerModal({
                     />
                   </View>
                 ) : (
-                  <View
+                  <Animated.View
                     style={[
                       styles.vinylDisc,
                       {
                         backgroundColor: theme.vinylDisc,
                         borderColor: theme.vinylBorder,
+                        transform: [{ rotate: vinylRotate }],
                       },
                     ]}
                   >
@@ -239,7 +276,7 @@ export default function PlayerModal({
                         <AntigravityLogo size={58} theme={theme} />
                       </View>
                     </View>
-                  </View>
+                  </Animated.View>
                 )}
               </View>
             </View>

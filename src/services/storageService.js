@@ -496,6 +496,65 @@ export const deleteSong = async (songId) => {
   }
 };
 
+const buildSafeSongFilename = (title, artist, fallbackExt = 'mp3') => {
+  const cleanTitle = (title || 'Untitled').trim();
+  const cleanArtist = (artist || '').trim();
+  const hasRealArtist =
+    cleanArtist.length > 0 && cleanArtist.toLowerCase() !== 'unknown artist';
+  const rawBase = hasRealArtist ? `${cleanArtist} - ${cleanTitle}` : cleanTitle;
+  const safeBase =
+    rawBase
+      .replace(/[\\/:*?"<>|]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120) || 'Untitled';
+  const ext = (fallbackExt || 'mp3').replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'mp3';
+  return { safeBase, ext, filename: `${safeBase}.${ext}` };
+};
+
+const renamePhysicalSongFile = async (song, nextTitle, nextArtist) => {
+  const uriExt = (song.uri || '').split('?')[0].split('.').pop();
+  const fileExt = (song.filename || '').split('.').pop();
+  const ext =
+    uriExt && uriExt.length <= 5 ? uriExt : fileExt && fileExt.length <= 5 ? fileExt : 'mp3';
+  const { safeBase, filename: desiredFilename } = buildSafeSongFilename(
+    nextTitle,
+    nextArtist,
+    ext
+  );
+
+  if (isWeb || !song.uri || !song.uri.startsWith('file://')) {
+    return { uri: song.uri, filename: desiredFilename, renamed: false };
+  }
+
+  try {
+    await ensureDirectoryExists();
+    const desiredUri = `${SONGS_DIR}${desiredFilename}`;
+    if (song.uri === desiredUri) {
+      return { uri: song.uri, filename: desiredFilename, renamed: false };
+    }
+
+    const srcInfo = await FileSystem.getInfoAsync(song.uri);
+    if (!srcInfo.exists) {
+      return { uri: song.uri, filename: song.filename || desiredFilename, renamed: false };
+    }
+
+    let finalUri = desiredUri;
+    let finalFilename = desiredFilename;
+    const destInfo = await FileSystem.getInfoAsync(finalUri);
+    if (destInfo.exists) {
+      const suffix = (song.id || String(Date.now())).slice(-4);
+      finalFilename = `${safeBase}_${suffix}.${ext}`;
+      finalUri = `${SONGS_DIR}${finalFilename}`;
+    }
+
+    await FileSystem.moveAsync({ from: song.uri, to: finalUri });
+    return { uri: finalUri, filename: finalFilename, renamed: true };
+  } catch (e) {
+    return { uri: song.uri, filename: song.filename || desiredFilename, renamed: false };
+  }
+};
+
 export const updateSongMetadata = async (songId, updates) => {
   try {
     const songs = await getStoredSongs();
@@ -511,13 +570,28 @@ export const updateSongMetadata = async (songId, updates) => {
           await deleteCoverFileIfExists(s.coverUri);
         }
 
+        const nextTitle =
+          updates.title !== undefined ? updates.title.trim() || s.title : s.title;
+        const nextArtist =
+          updates.artist !== undefined
+            ? updates.artist.trim() || 'Unknown Artist'
+            : s.artist;
+
+        let nextUri = s.uri;
+        let nextFilename = s.filename;
+
+        if (updates.title !== undefined || updates.artist !== undefined) {
+          const renamedRes = await renamePhysicalSongFile(s, nextTitle, nextArtist);
+          nextUri = renamedRes.uri;
+          nextFilename = renamedRes.filename;
+        }
+
         updatedSongs.push({
           ...s,
-          title: updates.title !== undefined ? updates.title.trim() || s.title : s.title,
-          artist:
-            updates.artist !== undefined
-              ? updates.artist.trim() || 'Unknown Artist'
-              : s.artist,
+          title: nextTitle,
+          artist: nextArtist,
+          uri: nextUri,
+          filename: nextFilename,
           genre: updates.genre !== undefined ? updates.genre.trim() || 'Lainnya' : s.genre,
           album: updates.album !== undefined ? updates.album.trim() || 'Single' : s.album,
           year: updates.year !== undefined ? updates.year.trim() || '2026' : s.year,
@@ -596,12 +670,32 @@ export const incrementSongPlayCount = async (songId) => {
 const AUDIO_EXTENSIONS = new Set(['mp3', 'm4a', 'wav', 'flac', 'aac', 'ogg', 'mp4']);
 
 // Pindai folder Documents/songs (On My iPhone -> SoundVault -> songs) untuk file audio baru
-export const syncSongsFromLocalFolder = async () => {
+// + opsional rapikan nama file fisik lagu lama agar sama dengan Judul & Artist di SoundVault
+export const syncSongsFromLocalFolder = async (alsoRenameExisting = false) => {
   if (isWeb) {
-    return { count: 0, songs: await getStoredSongs() };
+    return { count: 0, renamedCount: 0, songs: await getStoredSongs() };
   }
   await ensureDirectoryExists();
-  const currentSongs = await getStoredSongs();
+  let currentSongs = await getStoredSongs();
+  let renamedCount = 0;
+
+  if (alsoRenameExisting) {
+    const renamedList = [];
+    for (const s of currentSongs) {
+      const res = await renamePhysicalSongFile(s, s.title, s.artist);
+      if (res.renamed) {
+        renamedCount += 1;
+        renamedList.push({ ...s, uri: res.uri, filename: res.filename });
+      } else {
+        renamedList.push(s);
+      }
+    }
+    if (renamedCount > 0) {
+      currentSongs = renamedList;
+      await saveSongsMetadata(currentSongs);
+    }
+  }
+
   const existingUris = new Set(currentSongs.map((s) => s.uri));
   const files = await FileSystem.readDirectoryAsync(SONGS_DIR);
 
@@ -671,7 +765,172 @@ export const syncSongsFromLocalFolder = async () => {
   if (newlyFound.length > 0) {
     const updated = [...newlyFound, ...currentSongs];
     await saveSongsMetadata(updated);
-    return { count: newlyFound.length, songs: updated };
+    return { count: newlyFound.length, renamedCount, songs: updated };
   }
-  return { count: 0, songs: currentSongs };
+  return { count: 0, renamedCount, songs: currentSongs };
+};
+
+// Ekspor Backup (Metadata Lagu, Lirik, Playlist, Favorit) ke file JSON di On My iPhone -> SoundVault
+export const exportLibraryBackup = async () => {
+  const [songs, playlists, favorites] = await Promise.all([
+    getStoredSongs(),
+    getPlaylists(),
+    getFavorites(),
+  ]);
+
+  const payload = {
+    app: 'SoundVault',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    songs: songs.map((s) => ({
+      id: s.id,
+      filename: s.filename,
+      title: s.title,
+      artist: s.artist,
+      genre: s.genre,
+      album: s.album,
+      year: s.year,
+      lyrics: s.lyrics || '',
+      notes: s.notes || '',
+      playCount: s.playCount || 0,
+      lastPlayedAt: s.lastPlayedAt || null,
+    })),
+    playlists,
+    favorites,
+  };
+
+  const jsonStr = JSON.stringify(payload, null, 2);
+
+  if (isWeb) {
+    return { success: true, uri: null, jsonStr, songCount: songs.length, playlistCount: playlists.length };
+  }
+
+  await ensureDirectoryExists();
+  const backupUri = `${FileSystem.documentDirectory}SoundVault_Backup.json`;
+  await FileSystem.writeAsStringAsync(backupUri, jsonStr, {
+    encoding: FileSystem.EncodingType.UTF8,
+  });
+
+  return {
+    success: true,
+    uri: backupUri,
+    songCount: songs.length,
+    playlistCount: playlists.length,
+  };
+};
+
+// Impor & Pulihkan Backup JSON (cocokkan lagu berdasarkan id atau filename agar aman meski pindah HP)
+export const importLibraryBackup = async () => {
+  const result = await DocumentPicker.getDocumentAsync({
+    type: ['application/json', 'public.json', '*/*'],
+    copyToCacheDirectory: true,
+    multiple: false,
+  });
+
+  if (result.canceled || !result.assets || result.assets.length === 0) {
+    return { success: false, canceled: true };
+  }
+
+  const asset = result.assets[0];
+  let rawText = '';
+  if (isWeb && asset.file) {
+    rawText = await asset.file.text();
+  } else {
+    rawText = await FileSystem.readAsStringAsync(asset.uri, {
+      encoding: FileSystem.EncodingType.UTF8,
+    });
+  }
+
+  const data = JSON.parse(rawText);
+  if (!data || data.app !== 'SoundVault' || !Array.isArray(data.songs)) {
+    throw new Error('File yang dipilih bukan file backup SoundVault yang valid.');
+  }
+
+  const currentSongs = await getStoredSongs();
+  const backupById = new Map(data.songs.map((b) => [b.id, b]));
+  const backupByFilename = new Map(
+    data.songs
+      .filter((b) => b.filename)
+      .map((b) => [b.filename.toLowerCase(), b])
+  );
+
+  // Peta ID lama -> ID aktif saat ini (untuk remapping Playlist & Favorit)
+  const idRemap = new Map();
+  let restoredMetaCount = 0;
+
+  const updatedSongs = currentSongs.map((s) => {
+    const match =
+      backupById.get(s.id) ||
+      (s.filename ? backupByFilename.get(s.filename.toLowerCase()) : null);
+    if (!match) return s;
+
+    idRemap.set(match.id, s.id);
+    restoredMetaCount += 1;
+    return {
+      ...s,
+      title: match.title || s.title,
+      artist: match.artist || s.artist,
+      genre: match.genre || s.genre,
+      album: match.album || s.album,
+      year: match.year || s.year,
+      lyrics: match.lyrics !== undefined ? match.lyrics : s.lyrics,
+      notes: match.notes !== undefined ? match.notes : s.notes,
+      playCount: Math.max(Number(s.playCount) || 0, Number(match.playCount) || 0),
+      lastPlayedAt: match.lastPlayedAt || s.lastPlayedAt,
+    };
+  });
+
+  await saveSongsMetadata(updatedSongs);
+
+  // Pulihkan Favorit
+  const currentFavs = await getFavorites();
+  const mappedFavs = (Array.isArray(data.favorites) ? data.favorites : [])
+    .map((oldId) => idRemap.get(oldId) || oldId)
+    .filter((id) => updatedSongs.some((s) => s.id === id));
+  const mergedFavs = Array.from(new Set([...currentFavs, ...mappedFavs]));
+  await AsyncStorage.setItem(FAVORITES_KEY, JSON.stringify(mergedFavs));
+
+  // Pulihkan Playlist
+  const currentPlaylists = await getPlaylists();
+  const existingPlNames = new Set(currentPlaylists.map((p) => p.name.toLowerCase()));
+  const restoredPlaylists = [...currentPlaylists];
+
+  for (const pl of Array.isArray(data.playlists) ? data.playlists : []) {
+    if (!pl || !pl.name) continue;
+    const mappedSongIds = (Array.isArray(pl.songIds) ? pl.songIds : [])
+      .map((oldId) => idRemap.get(oldId) || oldId)
+      .filter((id) => updatedSongs.some((s) => s.id === id));
+
+    if (existingPlNames.has(pl.name.toLowerCase())) {
+      const idx = restoredPlaylists.findIndex(
+        (p) => p.name.toLowerCase() === pl.name.toLowerCase()
+      );
+      if (idx !== -1) {
+        restoredPlaylists[idx] = {
+          ...restoredPlaylists[idx],
+          songIds: Array.from(
+            new Set([...(restoredPlaylists[idx].songIds || []), ...mappedSongIds])
+          ),
+        };
+      }
+    } else {
+      restoredPlaylists.push({
+        id: `pl_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        name: pl.name,
+        songIds: Array.from(new Set(mappedSongIds)),
+        createdAt: pl.createdAt || new Date().toISOString(),
+      });
+      existingPlNames.add(pl.name.toLowerCase());
+    }
+  }
+  await savePlaylists(restoredPlaylists);
+
+  return {
+    success: true,
+    songs: updatedSongs,
+    favorites: mergedFavs,
+    playlists: restoredPlaylists,
+    restoredMetaCount,
+    playlistCount: restoredPlaylists.length,
+  };
 };

@@ -23,6 +23,8 @@ class AudioService {
     this.lastAbSeekAt = 0;
     this.lastPosSavedAt = 0;
     this.pendingResumePositionMs = 0;
+    this.pendingResumeSongId = null;
+    this.isHandlingFinish = false;
     this.statusListeners = new Set();
     this.progressListeners = new Set();
     this.songChangeListeners = new Set();
@@ -159,6 +161,7 @@ class AudioService {
     this.duration = song.duration || 0;
     this.position = savedPositionMs || 0;
     this.pendingResumePositionMs = savedPositionMs || 0;
+    this.pendingResumeSongId = savedPositionMs > 1500 ? song.id : null;
     this.isPlaying = false;
     this.notifyStatus();
   }
@@ -202,6 +205,17 @@ class AudioService {
       this.cleanupCurrentPlayer();
       this.abLoopA = null;
       this.abLoopB = null;
+      this.isHandlingFinish = false;
+
+      const shouldResume =
+        this.pendingResumeSongId === song.id && this.pendingResumePositionMs > 1500;
+      const resumeMs = shouldResume ? this.pendingResumePositionMs : 0;
+      this.pendingResumePositionMs = 0;
+      this.pendingResumeSongId = null;
+
+      // Reset posisi & durasi langsung agar progress bar tidak berkedip dari lagu sebelumnya
+      this.position = resumeMs;
+      this.duration = song.duration || 0;
 
       const player = createAudioPlayer(
         { uri: song.uri },
@@ -231,17 +245,14 @@ class AudioService {
       this.updateLockScreenAndMediaSession(song);
       player.play();
 
-      // Jika ada posisi resume tersimpan, lompat langsung ke detik terakhir tersebut
-      if (this.pendingResumePositionMs > 1500) {
-        const resumeSec = this.pendingResumePositionMs / 1000;
-        this.pendingResumePositionMs = 0;
+      // Jika ada posisi resume tersimpan untuk lagu ini, lompat langsung ke detik terakhir tersebut
+      if (resumeMs > 1500) {
+        const resumeSec = resumeMs / 1000;
         setTimeout(() => {
           if (this.player === player) {
             player.seekTo(resumeSec).catch(() => {});
           }
         }, 250);
-      } else {
-        this.pendingResumePositionMs = 0;
       }
 
       this.isPlaying = true;
@@ -272,7 +283,10 @@ class AudioService {
     this.isBuffering = Boolean(status.isBuffering);
 
     if (status.didJustFinish) {
-      this.handleSongFinished();
+      if (!this.isHandlingFinish) {
+        this.isHandlingFinish = true;
+        this.handleSongFinished();
+      }
       return;
     }
 
@@ -313,7 +327,11 @@ class AudioService {
         try {
           await this.player.seekTo(0);
           this.player.play();
+          setTimeout(() => {
+            this.isHandlingFinish = false;
+          }, 500);
         } catch (e) {
+          this.isHandlingFinish = false;
           if (this.currentSong) {
             await this.playSong(this.currentSong);
           }
@@ -423,7 +441,7 @@ class AudioService {
   removeSongFromQueue(songId) {
     const idx = this.queue.findIndex((s) => s.id === songId);
     if (idx !== -1) {
-      this.queue.splice(idx, 1);
+      this.queue = this.queue.filter((s) => s.id !== songId);
       if (idx < this.currentIndex) {
         this.currentIndex = Math.max(0, this.currentIndex - 1);
       } else if (this.currentIndex >= this.queue.length) {

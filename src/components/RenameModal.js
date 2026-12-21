@@ -13,7 +13,7 @@ import {
   Platform,
 } from 'react-native';
 import { GENRE_LIST, CENURA_FONT } from '../utils/theme';
-import { formatFileSize } from '../utils/formatters';
+import { formatFileSize, formatTime } from '../utils/formatters';
 import { pickCoverImageFromDevice } from '../services/storageService';
 import AntigravityLogo from './AntigravityLogo';
 
@@ -407,8 +407,13 @@ export default function RenameModal({
               >
                 {[
                   { label: 'Nama File', value: song.filename || '-' },
+                  {
+                    label: 'Durasi',
+                    value: song.duration > 0 ? formatTime(song.duration) : '-',
+                  },
                   { label: 'Ukuran', value: formatFileSize(song.size) },
                   { label: 'Format', value: song.mimeType || 'audio/mpeg' },
+                  { label: 'Diputar', value: `${Number(song.playCount) || 0} kali` },
                   { label: 'Ditambahkan', value: formatReadableDate(song.createdAt) },
                   {
                     label: 'Lirik',

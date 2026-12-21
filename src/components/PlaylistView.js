@@ -9,7 +9,6 @@ import {
   FlatList,
   Image,
   Modal,
-  Alert,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
@@ -46,6 +45,7 @@ export default function PlaylistView({
   onToggleSongInPlaylist,
   onCreatePlaylist,
   onEditSong,
+  onShareSong,
   onDeleteSong,
 }) {
   const [selectedPlaylistId, setSelectedPlaylistId] = useState(null);
@@ -290,6 +290,7 @@ export default function PlaylistView({
               onToggleSongInPlaylist={onToggleSongInPlaylist}
               onCreatePlaylist={onCreatePlaylist}
               onEdit={onEditSong}
+              onShare={onShareSong}
               onDelete={onDeleteSong}
             />
           )}
